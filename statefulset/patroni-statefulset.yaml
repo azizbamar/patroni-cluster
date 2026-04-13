@@ -1,0 +1,160 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: patroni-postgres
+  namespace: patroni-poc
+spec:
+  serviceName: patroni-config
+  replicas: 3
+  selector:
+    matchLabels:
+      app: patroni
+  template:
+    metadata:
+      labels:
+        app: patroni
+    spec:
+      serviceAccountName: patroni
+      terminationGracePeriodSeconds: 30
+
+      containers:
+        - name: patroni
+          image: ghcr.io/zalando/spilo-17:4.0-p2
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: postgres
+              containerPort: 5432
+            - name: api
+              containerPort: 8008
+
+          env:
+            - name: SCOPE
+              value: patroni-poc
+
+            - name: PGROOT
+              value: /home/postgres/pgdata/pgroot
+
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+
+            - name: PATRONI_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+
+            - name: KUBERNETES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+
+            - name: DCS_ENABLE_KUBERNETES_API
+              value: "true"
+
+            - name: KUBERNETES_ROLE_LABEL
+              value: "role"
+
+            - name: KUBERNETES_LEADER_LABEL_VALUE
+              value: "primary"
+
+            - name: KUBERNETES_FOLLOWER_LABEL_VALUE
+              value: "replica"
+
+            - name: KUBERNETES_LABELS
+              value: '{"app":"patroni"}'
+
+            - name: PATRONI_KUBERNETES_USE_ENDPOINTS
+              value: "true"
+
+            - name: PATRONI_POSTGRESQL_CONNECT_ADDRESS
+              value: "$(PATRONI_NAME).patroni-config.patroni-poc.svc.cluster.local:5432"
+
+            - name: PATRONI_RESTAPI_CONNECT_ADDRESS
+              value: "$(PATRONI_NAME).patroni-config.patroni-poc.svc.cluster.local:8008"
+
+            - name: PATRONI_SUPERUSER_USERNAME
+              value: postgres
+
+            - name: PATRONI_SUPERUSER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: patroni-secret
+                  key: superuser-password
+
+            - name: PATRONI_REPLICATION_USERNAME
+              value: replicator
+
+            - name: PATRONI_REPLICATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: patroni-secret
+                  key: replication-password
+
+            - name: PATRONI_POSTGRESQL_DATA_DIR
+              value: /home/postgres/pgdata/pgroot/data
+
+            - name: PATRONI_POSTGRESQL_PGPASS
+              value: /tmp/pgpass
+
+            - name: SPILO_CONFIGURATION
+              value: |
+                bootstrap:
+                  dcs:
+                    ttl: 30
+                    loop_wait: 10
+                    retry_timeout: 10
+                    postgresql:
+                      use_pg_rewind: true
+                      parameters:
+                        max_wal_senders: 10
+                        max_replication_slots: 10
+                postgresql:
+                  parameters:
+                    max_connections: 200
+                    shared_buffers: 256MB
+                  pg_hba:
+                    - local all all trust
+                    - host all all 127.0.0.1/32 trust
+                    - host all all ::1/128 trust
+                    - host all all 0.0.0.0/0 md5
+                    - host replication replicator 0.0.0.0/0 md5
+
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: 8008
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 12
+
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 8008
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            failureThreshold: 10
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+
+          volumeMounts:
+            - name: pgdata
+              mountPath: /home/postgres/pgdata
+
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 5Gi
